@@ -98,10 +98,22 @@ function renderRows(rows) {
     parentComments.classList.add('comment-cell');
     tr.appendChild(parentComments);
     
-    tr.appendChild(cell(row.date || '', { field: 'date' }));
+    const dateCell = cell(row.date || '', { field: 'date' });
+    tr.appendChild(dateCell);
     tr.appendChild(cell(row.associated_record_identifier || '', { readOnly: true, pk: true }));
 
     const actionsTd = document.createElement('td');
+    const todayBtn = document.createElement('button');
+    todayBtn.type = 'button';
+    todayBtn.textContent = 'Today';
+    todayBtn.title = 'Set date to today';
+    todayBtn.addEventListener('click', () => {
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      dateCell.textContent = today;
+      saveField(dateCell, 'date');
+    });
+
     const deleteBtn = document.createElement('button');
     deleteBtn.textContent = 'Delete';
     deleteBtn.className = 'delete-btn';
@@ -109,6 +121,7 @@ function renderRows(rows) {
       if (!confirm(`Are you sure you want to delete ${row.name_with_valid_delimiters}?`)) return;
       deleteRecord(row.name_with_valid_delimiters);
     });
+    actionsTd.appendChild(todayBtn);
     actionsTd.appendChild(deleteBtn);
     tr.appendChild(actionsTd);
 
@@ -282,19 +295,17 @@ els.uploadFile.addEventListener('change', async () => {
     const res = await fetch('/api/upload', { method: 'POST', body: form });
     if (!res.ok) throw new Error(await res.text());
     const result = await res.json();
-    const loaded = await loadPage(0);
-    if (loaded) {
-      setStatus(
-        `Imported ${result.compiledRecords} records and ${result.authorityMatches} authority matches`
-          + (result.skippedCompiledRecords
-            ? `; skipped ${result.skippedCompiledRecords} existing records`
-            : '')
-          + (result.skippedAuthorityMatches
-            ? `; skipped ${result.skippedAuthorityMatches} matches beyond the 4-per-record limit`
-            : ''),
-        'success'
-      );
-    }
+    setStatus(
+      `Added ${result.newEntries} new entries and ${result.authorityMatches} authority matches for review`
+        + (result.skippedNewEntries
+          ? `; skipped ${result.skippedNewEntries} existing entries`
+          : '')
+        + (result.skippedAuthorityMatches
+          ? `; skipped ${result.skippedAuthorityMatches} matches beyond the 4-per-record limit`
+          : ''),
+      'success'
+    );
+    await loadNewEntries();
   } catch (err) {
     setStatus(`Import failed: ${err.message}`, 'error');
   } finally {

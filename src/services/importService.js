@@ -101,15 +101,19 @@ function validateParsedRecords(data) {
     throw error;
   }
 
-  const compiledRecords = data.compiled_records.map((record) => {
+  const newEntries = data.compiled_records.map((record) => {
     if (!record || typeof record !== 'object') {
       const error = new Error('Python preprocessing returned an invalid compiled record');
       error.statusCode = 422;
       throw error;
     }
+    if (typeof record.reference !== 'string' || !record.reference.trim()) {
+      const error = new Error('A compiled record is missing its reference/control number');
+      error.statusCode = 422;
+      throw error;
+    }
     if (
       typeof record.canonical_field !== 'string'
-      || (record.reference != null && typeof record.reference !== 'string')
       || typeof record.relevant_field !== 'string'
       || typeof record.tag !== 'string'
       || !MARC_TAG_PATTERN.test(record.tag.trim())
@@ -119,12 +123,11 @@ function validateParsedRecords(data) {
       throw error;
     }
     return [
-      record.canonical_field,
-      record.reference?.trim() || null,
-      record.relevant_field,
+      record.reference.trim(),
       record.tag.trim(),
       record.notes || null,
       normalizeDate(record.date),
+      record.canonical_field,
     ];
   });
   const authorityMatches = data.authority_matches.map((match) => {
@@ -159,13 +162,13 @@ function validateParsedRecords(data) {
     ];
   });
 
-  return { compiledRecords, authorityMatches };
+  return { newEntries, authorityMatches };
 }
 
-async function insertCompiledRecords(client, rows) {
-  const columns = 6;
+async function insertNewEntries(client, rows) {
+  const columns = 5;
   const batchSize = 500;
-  const insertedRecords = [];
+  const insertedEntries = [];
   for (let offset = 0; offset < rows.length; offset += batchSize) {
     const batch = rows.slice(offset, offset + batchSize);
     const values = [];
@@ -177,33 +180,36 @@ async function insertCompiledRecords(client, rows) {
       return `(${placeholders.join(', ')})`;
     });
     const result = await client.query(
-      `INSERT INTO compiled_records (
-         name_with_valid_delimiters, associated_record_identifier,
-         canonical_name, tag, comments, date
+      `INSERT INTO new_entries (
+         record_identifier, tag, comments, date, parent_record_name
        ) VALUES ${tuples.join(', ')}
        ON CONFLICT DO NOTHING
-       RETURNING associated_record_identifier`,
+       RETURNING record_identifier`,
       values
     );
-    insertedRecords.push(...result.rows);
+    insertedEntries.push(...result.rows);
   }
-  return insertedRecords;
+  return insertedEntries;
 }
 
-async function insertAuthorityMatches(client, rows) {
+async function insertAssociatedNewEntries(client, rows) {
+  const associatedNumbers = new Map();
   for (const row of rows) {
+    const [recordIdentifier, confidence, lcn, tag, authorName] = row;
+    const associatedNumber = (associatedNumbers.get(recordIdentifier) || 0) + 1;
+    associatedNumbers.set(recordIdentifier, associatedNumber);
     await client.query(
-      `INSERT INTO associated_compiled (
-         associated_record_id, percent_match, lcn, tag, author_name_match
-       ) VALUES ($1, $2, $3, $4, $5)`,
-      row
+      `INSERT INTO associated_new_entry (
+         associated_new_entry, associated_number, percent_match, lcn, tag, author_name
+       ) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [recordIdentifier, associatedNumber, confidence, lcn, tag, authorName]
     );
   }
 }
 
 module.exports = {
-  insertAuthorityMatches,
-  insertCompiledRecords,
+  insertAssociatedNewEntries,
+  insertNewEntries,
   normalizeDate,
   preprocessFile,
   validateParsedRecords,

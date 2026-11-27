@@ -9,8 +9,8 @@ const bcrypt = require('bcrypt');
 const pool = require('../src/db');
 const { app } = require('../src/server');
 const {
-  insertAuthorityMatches,
-  insertCompiledRecords,
+  insertAssociatedNewEntries,
+  insertNewEntries,
   normalizeDate,
   validateParsedRecords,
 } = require('../src/services/importService');
@@ -239,7 +239,9 @@ describe('backend API', () => {
     assert.equal(statements[0], 'BEGIN');
     assert.match(statements[1], /set_config\('app\.user_id'/);
     assert.ok(statements.some((sql) => sql.includes('INSERT INTO compiled_records')));
-    assert.ok(statements.some((sql) => sql.includes('INSERT INTO associated_compiled')));
+    const associatedInsert = statements.find((sql) => sql.includes('INSERT INTO associated_compiled'));
+    assert.match(associatedInsert, /associated_record_id, associated_number/);
+    assert.match(associatedInsert, /SELECT associated_new_entry, associated_number/);
     assert.equal(statements.at(-2), 'COMMIT');
     assert.equal(statements.at(-1), 'RELEASE');
   });
@@ -337,7 +339,7 @@ describe('backend data validation and inserts', () => {
     });
 
     assert.deepEqual(result, {
-      compiledRecords: [['$aAuthor', 'control-1', '$aAuthor', '100 1', null, '2026-03-04']],
+      newEntries: [['control-1', '100 1', null, '2026-03-04', '$aAuthor']],
       authorityMatches: [['control-1', 98.5, 'authority-1', '100 1', '$aCandidate']],
     });
   });
@@ -352,6 +354,18 @@ describe('backend data validation and inserts', () => {
         compiled_records: [{
           canonical_field: '$aAuthor',
           relevant_field: '$aAuthor',
+          tag: '100 1',
+        }],
+        authority_matches: [],
+      }),
+      { statusCode: 422, message: 'A compiled record is missing its reference/control number' }
+    );
+    assert.throws(
+      () => validateParsedRecords({
+        compiled_records: [{
+          canonical_field: '$aAuthor',
+          reference: 'control-1',
+          relevant_field: '$aAuthor',
           tag: 'invalid',
         }],
         authority_matches: [],
@@ -360,39 +374,40 @@ describe('backend data validation and inserts', () => {
     );
   });
 
-  it('inserts compiled rows in batches and inserts authority matches', async () => {
+  it('inserts pending entries in batches and numbers associated authority matches', async () => {
     const calls = [];
     const client = {
       async query(sql, params) {
         calls.push({ sql, params });
         return {
           rows: calls.length === 1
-            ? [{ associated_record_identifier: 'record-1' }]
+            ? [{ record_identifier: 'record-1' }]
             : [],
         };
       },
     };
     const rows = Array.from({ length: 501 }, (_, index) => [
-      `$aAuthor${index}`,
       `record-${index}`,
-      `$aAuthor${index}`,
       '100 1',
       null,
       null,
+      `$aAuthor${index}`,
     ]);
 
-    const inserted = await insertCompiledRecords(client, rows);
-    await insertAuthorityMatches(client, [
+    const inserted = await insertNewEntries(client, rows);
+    await insertAssociatedNewEntries(client, [
       ['record-1', 98.5, 'authority-1', '100 1', '$aCandidate'],
+      ['record-1', 80, 'authority-2', '100 1', '$aCandidate 2'],
     ]);
 
-    assert.deepEqual(inserted, [{ associated_record_identifier: 'record-1' }]);
-    assert.equal(calls.length, 3);
-    assert.match(calls[0].sql, /INSERT INTO compiled_records/);
-    assert.equal(calls[0].params.length, 500 * 6);
-    assert.equal(calls[1].params.length, 6);
-    assert.deepEqual(calls[0].params.slice(0, 6), rows[0]);
-    assert.match(calls[2].sql, /INSERT INTO associated_compiled/);
-    assert.deepEqual(calls[2].params, ['record-1', 98.5, 'authority-1', '100 1', '$aCandidate']);
+    assert.deepEqual(inserted, [{ record_identifier: 'record-1' }]);
+    assert.equal(calls.length, 4);
+    assert.match(calls[0].sql, /INSERT INTO new_entries/);
+    assert.equal(calls[0].params.length, 500 * 5);
+    assert.equal(calls[1].params.length, 5);
+    assert.deepEqual(calls[0].params.slice(0, 5), rows[0]);
+    assert.match(calls[2].sql, /INSERT INTO associated_new_entry/);
+    assert.deepEqual(calls[2].params, ['record-1', 1, 98.5, 'authority-1', '100 1', '$aCandidate']);
+    assert.deepEqual(calls[3].params, ['record-1', 2, 80, 'authority-2', '100 1', '$aCandidate 2']);
   });
 });
