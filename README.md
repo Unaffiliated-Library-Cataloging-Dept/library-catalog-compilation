@@ -50,6 +50,17 @@ npm test
 
 `npm run test:backend` runs Node's built-in test runner with mocked database calls; `npm run test:preprocessing` runs the Python `unittest` suite. Neither suite requires a running PostgreSQL server.
 
+### Postman integration test
+
+The Postman collection is in `postman/library-catalog.postman_collection.json`. Import it into Postman and run the request against the collection's `baseUrl` variable, or start the application and run the collection through Newman:
+
+```sh
+npm start
+npm run test:postman
+```
+
+The initial integration test checks that a protected API endpoint rejects an unauthenticated request.
+
 ### Development database reset
 
 To clear catalog records while preserving user accounts and sessions, run:

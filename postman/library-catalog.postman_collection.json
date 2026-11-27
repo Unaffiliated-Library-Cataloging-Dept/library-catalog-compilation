@@ -1,0 +1,48 @@
+{
+  "info": {
+    "_postman_id": "d32f62d0-f991-4fc7-b1df-e1e2b30c891b",
+    "name": "Library Catalog API",
+    "description": "Integration checks for the Library Catalog API.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Protected API rejects unauthenticated requests",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/compiled",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "compiled"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Protected API rejects unauthenticated requests', function () {",
+              "  pm.response.to.have.status(401);",
+              "  pm.expect(pm.response.json()).to.have.property('error', 'Authentication required');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:3000",
+      "type": "string"
+    }
+  ]
+}
