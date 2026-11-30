@@ -1,142 +1,128 @@
 const express = require('express');
-const bcrypt = require('bcrypt');
-const pool = require('../db');
+const { Issuer, generators } = require('openid-client'); //Configs for oauth. 
 
-const router = express.Router();
-const passwordRounds = 12;
+const router = express.Router(); //Declare that this file is a router. 
 
-function isValidEmail(email) {
-  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
+//env injections
+const OIDC_ISSUER = process.env.OIDC_ISSUER ? process.env.OIDC_ISSUER.trim() : null;const OIDC_CLIENT_ID = process.env.OIDC_CLIENT_ID;
+const OIDC_CLIENT_SECRET = process.env.OIDC_CLIENT_SECRET;
+const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 
-function regenerateSession(req) {
-  return new Promise((resolve, reject) => {
-    req.session.regenerate((err) => {
-      if (err) reject(err);
-      else resolve();
+
+//Store oidc client; we fetch discovery document only one time. 
+let oidcClient = null;
+
+async function getClient() {
+    if (oidcClient) return oidcClient;
+    const issuer = await Issuer.discover(OIDC_ISSUER);
+    oidcClient = new issuer.Client({
+        client_id: OIDC_CLIENT_ID,
+        client_secret: OIDC_CLIENT_SECRET,
+        redirect_uris: [`${BASE_URL}/api/auth/callback`],
+        response_types: ['code']
     });
-  });
+    return oidcClient;
 }
 
-function saveSession(req) {
-  return new Promise((resolve, reject) => {
-    req.session.save((err) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
-}
+//Login route; goes to login.murraystate.edu
+router.get('/login', async(req, res) => {
+    try{
+        const client = await getClient();
+        const code_verifier = generators.codeVerifier();
+        const code_challenge = generators.codeChallenge(code_verifier);
+        const state = generators.state(); 
 
-function publicUser(user) {
-  return { id: user.id, username: user.username, email: user.email };
-}
+        //Write PKCE to programme text and save state for verification when server returns. 
+        req.session.oauth_state = state;
+        req.session.oauth_code_verifier = code_verifier;
 
-router.post('/signup', async (req, res) => {
-  const { username, email, password } = req.body || {};
-  if (typeof username !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
-    return res.status(400).json({ error: 'Username, email, and password are required' });
-  }
+        const authUrl = client.authorizationUrl({
+        scope: 'openid email profile', 
+        state: state,
+        code_challenge,
+        code_challenge_method: 'S256',
+   });
 
-  const normalizedUsername = username.trim().toLowerCase();
-  const normalizedEmail = email.trim().toLowerCase();
-  if (!/^[a-z0-9_]{3,30}$/.test(normalizedUsername)) {
-    return res.status(400).json({ error: 'Username must be 3-30 letters, numbers, or underscores' });
-  }
-  if (!isValidEmail(normalizedEmail)) {
-    return res.status(400).json({ error: 'Enter a valid email address' });
-  }
-  if (password.length < 10 || Buffer.byteLength(password, 'utf8') > 72) {
-    return res.status(400).json({ error: 'Password must be at least 10 characters and no more than 72 bytes' });
-  }
-
-  try {
-    const passwordHash = await bcrypt.hash(password, passwordRounds);
-    const { rows } = await pool.query(
-      `INSERT INTO users (username, email, password_hash)
-       VALUES ($1, $2, $3)
-       RETURNING id, username, email`,
-      [normalizedUsername, normalizedEmail, passwordHash]
-    );
-    await regenerateSession(req);
-    req.session.userId = rows[0].id;
-    await saveSession(req);
-    res.status(201).json({ user: publicUser(rows[0]) });
-  } catch (err) {
-    if (err.code === '23505') {
-      return res.status(409).json({ error: 'That username or email is already registered' });
+        res.redirect(authUrl);
+    } catch(err) {
+        console.error('OAuth Login error:', err);
+        res.status(500).json({ error: 'Failed to initiate login' });
     }
-    console.error('Signup failed:', err);
-    res.status(500).json({ error: 'Unable to create account' });
-  }
+   
 });
 
-router.post('/login', async (req, res) => {
-  const { identifier, password } = req.body || {};
-  if (typeof identifier !== 'string' || typeof password !== 'string') {
-    return res.status(400).json({ error: 'Username or email and password are required' });
-  }
+//Callback; redirect here after login success
+router.get('/callback', async(req, res) => {
+    try{
+        const client = await getClient();
+        const params = client.callbackParams(req);
 
-  const normalizedIdentifier = identifier.trim().toLowerCase();
-  if (!normalizedIdentifier || Buffer.byteLength(password, 'utf8') > 72) {
-    return res.status(400).json({ error: 'Enter a valid username/email and password' });
-  }
+        //Quickly verify state to prevent csrf. 
+        if(params.state !== req.session.oauth_state) {
+            throw new Error('Invalid state parameter');
+        }
 
-  try {
-    const column = normalizedIdentifier.includes('@') ? 'email' : 'username';
-    const { rows } = await pool.query(
-      `SELECT id, username, email, password_hash
-         FROM users
-        WHERE ${column} = $1`,
-      [normalizedIdentifier]
-    );
-    const user = rows[0];
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-      return res.status(401).json({ error: 'Invalid username/email or password' });
-    }
+        const tokenSet = await client.callback(`${BASE_URL}/api/auth/callback`, params, {state:req.session.oauth_state, code_verifier: req.session.oauth_code_verifier});
 
-    await regenerateSession(req);
-    req.session.userId = user.id;
-    await saveSession(req);
-    res.json({ user: publicUser(user) });
-  } catch (err) {
-    console.error('Login failed:', err);
-    res.status(500).json({ error: 'Unable to log in' });
-  }
+        //Get user data from token. 
+        const userinfo = await client.userinfo(tokenSet);
+
+        //Check if domain is valid. Throw error if not. 
+        if (!userinfo.email || !userinfo.email.toLowerCase().endsWith('@murraystate.edu')) {
+            return res.status(403).send(`
+                <h1>Access Denied</h1>
+                <p>You must use a valid @murraystate.edu email address to access this application.</p>
+                <a href="/login.html">Return to Login</a>
+            `);
+        }
+
+        //We'll use email as uid for session. 
+        if(!userinfo.email) {
+            throw new Error('OAuth provided did not return an email address');
+        }
+
+        //Now we'll write the unique id to our existing session variable. 
+        await new Promise((resolve, reject) => {
+            req.session.regenerate((err) => {
+                if (err) reject(err);
+                else resolve();
+            });
+        });
+        req.session.userId = userinfo.email;
+
+        await new Promise((resolve, reject) => {
+            req.session.save((err) => {
+                if (err) reject(err);
+                else resolve();
+            });
+        });
+
+        //Go back to ERAT frontend. 
+        res.redirect('/index.html');
+    } catch(err){console.error('OAuth Callback Error;', err); res.status(500).json({ error: 'Authentication Failed (server error)' });}
 });
 
-router.get('/me', async (req, res) => {
-  if (!req.session.userId) {
-    return res.status(401).json({ error: 'Authentication required' });
-  }
-
-  try {
-    const { rows } = await pool.query(
-      'SELECT id, username, email FROM users WHERE id = $1',
-      [req.session.userId]
-    );
-    if (!rows[0]) {
-      return res.status(401).json({ error: 'Authentication required' });
+//Check who is currently logged in
+router.get('/me', (req, res) => {
+    if (!req.session.userId) {
+        return res.status(401).json({ error: 'Authentication required' });
     }
-    res.json({ user: publicUser(rows[0]) });
-  } catch (err) {
-    console.error('User lookup failed:', err);
-    res.status(500).json({ error: 'Unable to load account' });
-  }
+    // req.session.userId is the email from OIDC
+    res.json({ user: { email: req.session.userId } });
 });
 
-router.post('/logout', (req, res) => {
-  req.session.destroy((err) => {
-    if (err) {
-      console.error('Logout failed:', err);
-      return res.status(500).json({ error: 'Unable to log out' });
-    }
-    res.clearCookie('connect.sid', {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
+//Log out
+router.get('/logout', (req, res) => {
+    req.session.destroy((err) => {
+
+        if(err) {
+            console.error('Logout Error', err);
+            return res.status(500).json({ error: 'Failed to log out'});
+        }
+
+        res.clearCookie('connect.sid');
+        res.redirect('/login.html');
     });
-    res.json({ ok: true });
-  });
 });
 
 module.exports = router;
