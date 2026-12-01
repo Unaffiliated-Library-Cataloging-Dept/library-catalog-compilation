@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d32f62d0-f991-4fc7-b1df-e1e2b30c891b",
     "name": "Library Catalog API",
-    "description": "Integration checks for the Library Catalog API.",
+    "description": "Ordered API smoke and integration checks. Uses the demo account by default; override username and password when needed. Requests that change catalog data are limited to validation or random not-found cases.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -11,16 +11,7 @@
       "request": {
         "method": "GET",
         "header": [],
-        "url": {
-          "raw": "{{baseUrl}}/api/compiled",
-          "host": [
-            "{{baseUrl}}"
-          ],
-          "path": [
-            "api",
-            "compiled"
-          ]
-        }
+        "url": "{{baseUrl}}/api/compiled"
       },
       "event": [
         {
@@ -36,12 +27,407 @@
           }
         }
       ]
+    },
+    {
+      "name": "Login with configured account",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{{loginBody}}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/api/auth/login"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Login succeeds and returns a public user', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.user).to.include.all.keys('id', 'username', 'email');",
+              "  pm.expect(body.user).not.to.have.property('password_hash');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Current user requires and returns the signed-in account",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/auth/me"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Current user matches the authenticated account', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "pm.expect(body.user.username).to.eql(pm.variables.get('username'));",
+              "  pm.expect(body.user).not.to.have.property('password_hash');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sign-up rejects invalid input",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"username\":\"x\",\"email\":\"not-an-email\",\"password\":\"short\"}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/api/auth/signup"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Invalid sign-up is rejected before account creation', function () {",
+              "  pm.response.to.have.status(400);",
+              "  pm.expect(pm.response.json()).to.have.property('error');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List compiled catalog records",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/compiled?page=0&limit=10"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Catalog response has the expected paginated shape', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.rows).to.be.an('array');",
+              "  pm.expect(body.total).to.be.a('number');",
+              "  pm.expect(body.page).to.eql(0);",
+              "  pm.expect(body.limit).to.eql(10);",
+              "  pm.expect(body).to.have.property('highlightPK', null);",
+              "  if (body.rows.length) {",
+              "    pm.expect(body.rows[0]).to.have.property('associated_records').that.is.an('array');",
+              "  }",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "List pending new entries",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/new-entries"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Pending entries are returned as an array', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body).to.be.an('array');",
+              "  body.forEach(function (entry) {",
+              "    pm.expect(entry).to.include.all.keys('record_identifier', 'parent_record_name');",
+              "  });",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Compiled update rejects requests with no editable fields",
+      "request": {
+        "method": "PATCH",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"pk\":\"$aPostmanValidation\",\"changes\":{\"tag\":\"245\"}}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/api/compiled"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Compiled update rejects non-editable fields', function () {",
+              "  pm.response.to.have.status(400);",
+              "  pm.expect(pm.response.json()).to.have.property('error', 'no editable fields supplied');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Associated update rejects requests with no editable fields",
+      "request": {
+        "method": "PATCH",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"pk\":\"postman-validation-id\",\"changes\":{\"tag\":\"245\"}}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/api/associated_compiled"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Associated update rejects non-editable fields', function () {",
+              "  pm.response.to.have.status(400);",
+              "  pm.expect(pm.response.json()).to.have.property('error', 'no editable fields supplied');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Delete reports a random missing catalog record",
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": "{{baseUrl}}/api/compiled/{{missingRecordPk}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Deleting a non-existent record returns not found', function () {",
+              "  pm.response.to.have.status(404);",
+              "  pm.expect(pm.response.json()).to.have.property('error', 'Record not found');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Check rejects a missing record identifier",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/api/check"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Check requires a record identifier', function () {",
+              "  pm.response.to.have.status(400);",
+              "  pm.expect(pm.response.json()).to.have.property('error', 'record_identifier required');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Upload rejects a missing file",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/api/upload"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Upload requires a file', function () {",
+              "  pm.response.to.have.status(400);",
+              "  pm.expect(pm.response.json()).to.have.property('error', 'A file is required');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Record an application error",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"source\":\"postman-integration\",\"message\":\"{{runId}}\",\"url\":\"postman://integration\"}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/api/errors"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Application error is accepted for audit logging', function () {",
+              "  pm.response.to.have.status(202);",
+              "  pm.expect(pm.response.json()).to.have.property('ok', true);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Retrieve the audit report",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/report.txt"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Audit report is served as plain text', function () {",
+              "  pm.response.to.have.status(200);",
+              "  pm.expect(pm.response.headers.get('Content-Type')).to.include('text/plain');",
+              "  pm.expect(pm.response.text()).to.include('Library Catalog Change Report');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Logout",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{baseUrl}}/api/auth/logout"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Logout succeeds and clears the session cookie', function () {",
+              "  pm.response.to.have.status(200);",
+              "  pm.expect(pm.response.json()).to.have.property('ok', true);",
+              "  pm.expect(pm.response.headers.get('Set-Cookie')).to.include('connect.sid=;');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Protected API rejects requests after logout",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/new-entries"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text",
+            "exec": [
+              "pm.test('Protected API rejects requests after logout', function () {",
+              "  pm.response.to.have.status(401);",
+              "  pm.expect(pm.response.json()).to.have.property('error', 'Authentication required');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text",
+        "exec": [
+          "const runId = pm.variables.replaceIn('{{$guid}}');",
+          "pm.collectionVariables.set('runId', runId);",
+          "pm.collectionVariables.set('missingRecordPk', '$aPostmanMissing-' + runId);",
+          "pm.collectionVariables.set('loginBody', JSON.stringify({ identifier: pm.variables.get('username'), password: pm.variables.get('password') }));"
+        ]
+      }
     }
   ],
   "variable": [
     {
       "key": "baseUrl",
       "value": "http://127.0.0.1:3000",
+      "type": "string"
+    },
+    {
+      "key": "username",
+      "value": "catalog_test",
+      "type": "string"
+    },
+    {
+      "key": "password",
+      "value": "LibraryDemo2026!",
+      "type": "string"
+    },
+    {
+      "key": "runId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "missingRecordPk",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "loginBody",
+      "value": "",
       "type": "string"
     }
   ]
