@@ -16,7 +16,6 @@ const els = {
   status:    document.querySelector('#status'),
   uploadBtn: document.querySelector('#upload-btn'),
   uploadFile:document.querySelector('#upload-file'),
-  logoutBtn: document.querySelector('#logout-btn'),
   checkBtn:  document.querySelector('#check-btn'),
   newEntrySelect: document.querySelector('#new-entry-select'),
   searchForm: document.querySelector('#search-form'),
@@ -295,6 +294,7 @@ els.uploadFile.addEventListener('change', async () => {
     const res = await fetch('/api/upload', { method: 'POST', body: form });
     if (!res.ok) throw new Error(await res.text());
     const result = await res.json();
+    const loaded = await loadPage(0);
     setStatus(
       `Added ${result.newEntries} new entries and ${result.authorityMatches} authority matches for review`
         + (result.skippedNewEntries
@@ -311,16 +311,6 @@ els.uploadFile.addEventListener('change', async () => {
   } finally {
     els.uploadFile.value = '';
     els.uploadBtn.disabled = false;
-  }
-});
-
-els.logoutBtn.addEventListener('click', async () => {
-  try {
-    const res = await fetch('/api/auth/logout', { method: 'POST' });
-    if (!res.ok) throw new Error(await res.text());
-    window.location.assign('/login.html');
-  } catch (err) {
-    setStatus(`Log out failed: ${err.message}`, 'error');
   }
 });
 
