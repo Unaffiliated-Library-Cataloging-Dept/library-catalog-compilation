@@ -9,8 +9,8 @@ const bcrypt = require('bcrypt');
 const pool = require('../src/db');
 const { app } = require('../src/server');
 const {
-  insertAuthorityMatches,
-  insertCompiledRecords,
+  insertAssociatedNewEntries,
+  insertNewEntries,
   normalizeDate,
   validateParsedRecords,
 } = require('../src/services/importService');
@@ -239,9 +239,367 @@ describe('backend API', () => {
     assert.equal(statements[0], 'BEGIN');
     assert.match(statements[1], /set_config\('app\.user_id'/);
     assert.ok(statements.some((sql) => sql.includes('INSERT INTO compiled_records')));
-    assert.ok(statements.some((sql) => sql.includes('INSERT INTO associated_compiled')));
+    const associatedInsert = statements.find((sql) => sql.includes('INSERT INTO associated_compiled'));
+    assert.match(associatedInsert, /associated_record_id, associated_number/);
+    assert.match(associatedInsert, /SELECT associated_new_entry, associated_number/);
     assert.equal(statements.at(-2), 'COMMIT');
     assert.equal(statements.at(-1), 'RELEASE');
+  });
+
+  it('creates an account with normalized credentials and a protected session', async () => {
+    let insert;
+    pool.query = async (sql, params) => {
+      insert = { sql, params };
+      return { rows: [{ id: 43, username: 'new_reader', email: 'reader@example.test' }] };
+    };
+
+    const { response, body } = await request(
+      '/api/auth/signup',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: ' New_Reader ',
+          email: ' Reader@Example.Test ',
+          password: 'a sufficiently long password',
+        }),
+      },
+      null
+    );
+
+    assert.equal(response.status, 201);
+    assert.deepEqual(body, {
+      user: { id: 43, username: 'new_reader', email: 'reader@example.test' },
+    });
+    assert.match(insert.sql, /INSERT INTO users/);
+    assert.deepEqual(insert.params.slice(0, 2), ['new_reader', 'reader@example.test']);
+    assert.notEqual(insert.params[2], 'a sufficiently long password');
+    assert.equal(await bcrypt.compare('a sufficiently long password', insert.params[2]), true);
+    assert.ok(response.headers.get('set-cookie'));
+  });
+
+  it('validates sign-up input and reports duplicate accounts', async () => {
+    pool.query = async () => {
+      const error = new Error('duplicate user');
+      error.code = '23505';
+      throw error;
+    };
+
+    const invalid = await request(
+      '/api/auth/signup',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'x', email: 'invalid', password: 'short' }),
+      },
+      null
+    );
+    assert.equal(invalid.response.status, 400);
+    assert.deepEqual(invalid.body, {
+      error: 'Username must be 3-30 letters, numbers, or underscores',
+    });
+
+    const duplicate = await request(
+      '/api/auth/signup',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'another_reader',
+          email: 'another@example.test',
+          password: 'a sufficiently long password',
+        }),
+      },
+      null
+    );
+    assert.equal(duplicate.response.status, 409);
+    assert.deepEqual(duplicate.body, {
+      error: 'That username or email is already registered',
+    });
+  });
+
+  it('loads the signed-in user and rejects a missing session', async () => {
+    pool.query = async (sql, params) => {
+      assert.match(sql, /SELECT id, username, email FROM users WHERE id = \$1/);
+      assert.deepEqual(params, [testUser.id]);
+      return { rows: [testUser] };
+    };
+
+    const signedIn = await request('/api/auth/me');
+    assert.equal(signedIn.response.status, 200);
+    assert.deepEqual(signedIn.body, { user: testUser });
+
+    const signedOut = await request('/api/auth/me', {}, null);
+    assert.equal(signedOut.response.status, 401);
+    assert.deepEqual(signedOut.body, { error: 'Authentication required' });
+  });
+
+  it('logs out and invalidates the session cookie', async () => {
+    const { response, body } = await request('/api/auth/logout', { method: 'POST' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, { ok: true });
+
+    const afterLogout = await request('/api/auth/me', {}, authCookie);
+    assert.equal(afterLogout.response.status, 401);
+    assert.deepEqual(afterLogout.body, { error: 'Authentication required' });
+  });
+
+  it('logs in with an email identifier', async () => {
+    pool.query = async (sql, params) => {
+      assert.match(sql, /WHERE email = \$1/);
+      assert.deepEqual(params, [testUser.email]);
+      return { rows: [{ ...testUser, password_hash: passwordHash }] };
+    };
+
+    const { response, body } = await request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: ' UNIT@EXAMPLE.TEST ', password: testPassword }),
+      },
+      null
+    );
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, { user: testUser });
+    assert.ok(response.headers.get('set-cookie'));
+  });
+
+  it('finds and highlights the first matching catalog record', async () => {
+    const target = {
+      first_letter: 'a',
+      first_word: 'author',
+      name_with_valid_delimiters: '$aAuthor Name',
+    };
+    const calls = [];
+    pool.query = async (sql, params) => {
+      calls.push({ sql, params });
+      if (sql.includes('WITH normalized_query')) return { rows: [target], rowCount: 1 };
+      if (sql.includes('SELECT COUNT(*)::int AS c FROM compiled_records')) {
+        if (params) return { rows: [{ c: 17 }] };
+        return { rows: [{ c: 42 }] };
+      }
+      if (sql.includes('WITH paginated_parents')) return { rows: [] };
+      throw new Error(`Unexpected query: ${sql}`);
+    };
+
+    const { response, body } = await request('/api/compiled?q=author&page=0&limit=10');
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, {
+      rows: [],
+      total: 42,
+      page: 1,
+      limit: 10,
+      highlightPK: '$aAuthor Name',
+    });
+    assert.equal(calls.length, 4);
+    assert.deepEqual(calls[0].params, ['author']);
+    assert.deepEqual(calls[1].params, ['a', 'author', '$aAuthor Name']);
+    assert.deepEqual(calls[2].params, [10, 10]);
+  });
+
+  it('deletes a catalog record transactionally', async () => {
+    const statements = [];
+    pool.connect = async () => ({
+      async query(sql) {
+        statements.push(sql);
+        return { rowCount: sql.startsWith('DELETE FROM compiled_records') ? 1 : 0 };
+      },
+      release() {
+        statements.push('RELEASE');
+      },
+    });
+
+    const { response, body } = await request('/api/compiled/%24aRecord', { method: 'DELETE' });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, { ok: true });
+    assert.ok(statements.includes('BEGIN'));
+    assert.ok(statements.some((sql) => sql.startsWith('DELETE FROM compiled_records')));
+    assert.ok(statements.includes('COMMIT'));
+    assert.equal(statements.at(-1), 'RELEASE');
+  });
+
+  it('updates editable fields on an associated catalog record', async () => {
+    let update;
+    pool.connect = async () => ({
+      async query(sql, params) {
+        if (sql.startsWith('UPDATE associated_compiled')) {
+          update = { sql, params };
+          return { rowCount: 1 };
+        }
+        return { rowCount: 0 };
+      },
+      release() {},
+    });
+
+    const { response, body } = await request('/api/associated_compiled', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pk: 'associated-1', changes: { comments: 'Verified', date: '' } }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, { ok: true });
+    assert.match(update.sql, /comments = \$1, date = \$2/);
+    assert.deepEqual(update.params, ['Verified', null, 'associated-1']);
+  });
+
+  it('returns pending new entries', async () => {
+    const rows = [
+      { record_identifier: 'new-1', parent_record_name: '$aFirst' },
+      { record_identifier: 'new-2', parent_record_name: '$aSecond' },
+    ];
+    pool.query = async (sql) => {
+      assert.match(sql, /FROM new_entries/);
+      assert.match(sql, /ORDER BY record_identifier/);
+      assert.match(sql, /LIMIT 10/);
+      return { rows };
+    };
+
+    const { response, body } = await request('/api/new-entries');
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, rows);
+  });
+
+  it('deletes a new entry that already matches a catalog record', async () => {
+    const statements = [];
+    pool.connect = async () => ({
+      async query(sql) {
+        statements.push(sql);
+        return { rowCount: 1 };
+      },
+      release() {},
+    });
+
+    const { response, body } = await request('/api/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ record_identifier: 'existing-1' }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, { status: 'matched_and_deleted' });
+    assert.equal(statements.filter((sql) => sql.startsWith('DELETE FROM new_entries')).length, 1);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO compiled_records')), false);
+  });
+
+  it('validates required input for checking a new entry', async () => {
+    const { response, body } = await request('/api/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(body, { error: 'record_identifier required' });
+  });
+
+  it('checks all pending entries and reports converted and deleted counts', async () => {
+    const statements = [];
+    pool.connect = async () => ({
+      async query(sql, params) {
+        statements.push({ sql, params });
+        if (sql.startsWith('SELECT record_identifier, parent_record_name FROM new_entries')) {
+          return {
+            rows: [
+              { record_identifier: 'matched-1', parent_record_name: '$aExisting' },
+              { record_identifier: 'new-2', parent_record_name: '$aNew' },
+            ],
+          };
+        }
+        if (sql.startsWith('SELECT 1 FROM compiled_records')) {
+          return { rowCount: params[0] === '$aExisting' ? 1 : 0 };
+        }
+        return { rowCount: 1 };
+      },
+      release() {},
+    });
+
+    const { response, body } = await request('/api/check-all', { method: 'POST' });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, { status: 'success', converted: 1, deleted: 1 });
+    assert.ok(statements.some(({ sql }) => sql.includes('INSERT INTO compiled_records')));
+    assert.ok(statements.some(({ sql }) => sql.includes('INSERT INTO associated_compiled')));
+    assert.equal(statements.filter(({ sql }) => sql.startsWith('DELETE FROM new_entries')).length, 2);
+  });
+
+  it('imports a CSV upload through preprocessing and transactional inserts', async () => {
+    const statements = [];
+    pool.connect = async () => ({
+      async query(sql, params) {
+        statements.push({ sql, params });
+        if (sql.startsWith('INSERT INTO new_entries')) {
+          return { rows: [{ record_identifier: 'control-123' }] };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+      release() {},
+    });
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob([
+        'control-123,,,,,,\n'
+        + '100 1,"$aAuthor Name.$eeditor",,,,,2026-03-04,record note\n'
+        + '98.5%,authority-456,100 1,"$aCandidate.$4aut",,match note\n',
+      ], { type: 'text/csv' }),
+      'catalog.csv'
+    );
+
+    const { response, body } = await request('/api/upload', { method: 'POST', body: form });
+
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.deepEqual(body, {
+      newEntries: 1,
+      authorityMatches: 1,
+      skippedNewEntries: 0,
+      skippedAuthorityMatches: 0,
+    });
+    assert.equal(statements.filter(({ sql }) => sql.startsWith('INSERT INTO new_entries')).length, 1);
+    assert.equal(statements.filter(({ sql }) => sql.startsWith('INSERT INTO associated_new_entry')).length, 1);
+    assert.ok(statements.some(({ sql }) => sql === 'COMMIT'));
+  });
+
+  it('rejects uploads without a file or with an unsupported extension', async () => {
+    const missing = await request('/api/upload', { method: 'POST' });
+    assert.equal(missing.response.status, 400);
+    assert.deepEqual(missing.body, { error: 'A file is required' });
+
+    const form = new FormData();
+    form.append('file', new Blob(['not a supported catalog file']), 'catalog.txt');
+    const unsupported = await request('/api/upload', { method: 'POST', body: form });
+    assert.equal(unsupported.response.status, 400);
+    assert.deepEqual(unsupported.body, {
+      error: 'Only .htm, .html, and .csv files are supported',
+    });
+  });
+
+  it('serves the generated audit report', async () => {
+    const fs = require('node:fs/promises');
+    const reportPath = require('../src/services/auditService').reportPath;
+    const originalReport = await fs.readFile(reportPath);
+    pool.query = async (sql) => {
+      assert.match(sql, /FROM audit_events/);
+      return { rows: [] };
+    };
+
+    try {
+      const response = await fetch(`${baseUrl}/api/report.txt`, {
+        headers: { Cookie: authCookie },
+      });
+      const report = await response.text();
+
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type'), /text\/plain/);
+      assert.equal(response.headers.get('content-disposition'), 'inline; filename="report.txt"');
+      assert.match(report, /^Library Catalog Change Report/);
+    } finally {
+      await fs.writeFile(reportPath, originalReport);
+    }
   });
 });
 
@@ -337,7 +695,7 @@ describe('backend data validation and inserts', () => {
     });
 
     assert.deepEqual(result, {
-      compiledRecords: [['$aAuthor', 'control-1', '$aAuthor', '100 1', null, '2026-03-04']],
+      newEntries: [['control-1', '100 1', null, '2026-03-04', '$aAuthor']],
       authorityMatches: [['control-1', 98.5, 'authority-1', '100 1', '$aCandidate']],
     });
   });
@@ -352,6 +710,18 @@ describe('backend data validation and inserts', () => {
         compiled_records: [{
           canonical_field: '$aAuthor',
           relevant_field: '$aAuthor',
+          tag: '100 1',
+        }],
+        authority_matches: [],
+      }),
+      { statusCode: 422, message: 'A compiled record is missing its reference/control number' }
+    );
+    assert.throws(
+      () => validateParsedRecords({
+        compiled_records: [{
+          canonical_field: '$aAuthor',
+          reference: 'control-1',
+          relevant_field: '$aAuthor',
           tag: 'invalid',
         }],
         authority_matches: [],
@@ -360,39 +730,40 @@ describe('backend data validation and inserts', () => {
     );
   });
 
-  it('inserts compiled rows in batches and inserts authority matches', async () => {
+  it('inserts pending entries in batches and numbers associated authority matches', async () => {
     const calls = [];
     const client = {
       async query(sql, params) {
         calls.push({ sql, params });
         return {
           rows: calls.length === 1
-            ? [{ associated_record_identifier: 'record-1' }]
+            ? [{ record_identifier: 'record-1' }]
             : [],
         };
       },
     };
     const rows = Array.from({ length: 501 }, (_, index) => [
-      `$aAuthor${index}`,
       `record-${index}`,
-      `$aAuthor${index}`,
       '100 1',
       null,
       null,
+      `$aAuthor${index}`,
     ]);
 
-    const inserted = await insertCompiledRecords(client, rows);
-    await insertAuthorityMatches(client, [
+    const inserted = await insertNewEntries(client, rows);
+    await insertAssociatedNewEntries(client, [
       ['record-1', 98.5, 'authority-1', '100 1', '$aCandidate'],
+      ['record-1', 80, 'authority-2', '100 1', '$aCandidate 2'],
     ]);
 
-    assert.deepEqual(inserted, [{ associated_record_identifier: 'record-1' }]);
-    assert.equal(calls.length, 3);
-    assert.match(calls[0].sql, /INSERT INTO compiled_records/);
-    assert.equal(calls[0].params.length, 500 * 6);
-    assert.equal(calls[1].params.length, 6);
-    assert.deepEqual(calls[0].params.slice(0, 6), rows[0]);
-    assert.match(calls[2].sql, /INSERT INTO associated_compiled/);
-    assert.deepEqual(calls[2].params, ['record-1', 98.5, 'authority-1', '100 1', '$aCandidate']);
+    assert.deepEqual(inserted, [{ record_identifier: 'record-1' }]);
+    assert.equal(calls.length, 4);
+    assert.match(calls[0].sql, /INSERT INTO new_entries/);
+    assert.equal(calls[0].params.length, 500 * 5);
+    assert.equal(calls[1].params.length, 5);
+    assert.deepEqual(calls[0].params.slice(0, 5), rows[0]);
+    assert.match(calls[2].sql, /INSERT INTO associated_new_entry/);
+    assert.deepEqual(calls[2].params, ['record-1', 1, 98.5, 'authority-1', '100 1', '$aCandidate']);
+    assert.deepEqual(calls[3].params, ['record-1', 2, 80, 'authority-2', '100 1', '$aCandidate 2']);
   });
 });

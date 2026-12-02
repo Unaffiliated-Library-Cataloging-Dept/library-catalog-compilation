@@ -7,8 +7,8 @@ const fs = require('fs/promises');
 const { selectAuthorityMatches } = require('../importHelpers');
 const { runAuditedTransaction } = require('../services/auditService');
 const {
-  insertAuthorityMatches,
-  insertCompiledRecords,
+  insertAssociatedNewEntries,
+  insertNewEntries,
   preprocessFile,
   validateParsedRecords,
 } = require('../services/importService');
@@ -52,12 +52,12 @@ router.post('/upload', receiveUpload, async (req, res) => {
 
   try {
     const parsed = await preprocessFile(req.file.path);
-    const { compiledRecords, authorityMatches } = validateParsedRecords(parsed);
+    const { newEntries, authorityMatches } = validateParsedRecords(parsed);
     const result = await runAuditedTransaction(req.session.userId, async (client) => {
-      const insertedRecords = await insertCompiledRecords(client, compiledRecords);
+      const insertedEntries = await insertNewEntries(client, newEntries);
       const insertedIdentifierSet = new Set(
-        insertedRecords
-          .map((record) => record.associated_record_identifier)
+        insertedEntries
+          .map((entry) => entry.record_identifier)
           .filter((identifier) => identifier != null)
       );
       const eligibleAuthorityMatches = authorityMatches.filter(
@@ -67,11 +67,11 @@ router.post('/upload', receiveUpload, async (req, res) => {
         eligibleAuthorityMatches,
         insertedIdentifierSet
       );
-      await insertAuthorityMatches(client, importedAuthorityMatches);
+      await insertAssociatedNewEntries(client, importedAuthorityMatches);
       return {
-        compiledRecords: insertedRecords.length,
+        newEntries: insertedEntries.length,
         authorityMatches: importedAuthorityMatches.length,
-        skippedCompiledRecords: compiledRecords.length - insertedRecords.length,
+        skippedNewEntries: newEntries.length - insertedEntries.length,
         skippedAuthorityMatches: eligibleAuthorityMatches.length - importedAuthorityMatches.length,
       };
     });

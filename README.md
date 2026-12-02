@@ -48,7 +48,20 @@ Install the Python dependencies from `requirements.txt` in the project virtual e
 npm test
 ```
 
-`npm run test:backend` runs Node's built-in test runner with mocked database calls; `npm run test:preprocessing` runs the Python `unittest` suite. Neither suite requires a running PostgreSQL server.
+`npm run test:backend` exercises the HTTP API through Express with mocked PostgreSQL calls. It covers signup, login, current-user lookup, logout, catalog listing/search/edit/delete, associated-record edits, pending-entry listing and conversion (single and bulk), upload, error reporting, audit-report delivery, and authentication/validation failures. Upload tests invoke the real Python CSV preprocessor; install the packages in `requirements.txt` in the project virtual environment first. Database persistence, PostgreSQL constraints/triggers, and production session-store behavior are not covered by this mocked suite.
+
+`npm run test:preprocessing` runs the Python `unittest` suite. Neither suite requires a running PostgreSQL server.
+
+### Postman integration test
+
+The Postman collection is in `postman/library-catalog.postman_collection.json`. It runs in order: unauthenticated access, login and current-user lookup, invalid sign-up, catalog and queue reads, safe update validations and a random not-found delete, missing check/upload validation, application-error logging, report retrieval, logout, and a final authentication check. It uses the demo account by default; override the collection's `username` and `password` variables for another test account. The demo user must exist in the configured database.
+
+```sh
+npm start
+npm run test:postman
+```
+
+The collection does not attempt successful catalog edits, conversion/bulk conversion, or file imports because those operations mutate database data and require disposable fixtures. The application-error request intentionally adds an audit event. Run against a development/test database: the report and audit event are persistent data.
 
 ### Development database reset
 

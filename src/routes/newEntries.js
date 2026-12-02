@@ -53,9 +53,11 @@ router.post('/check', async (req, res) => {
       );
       await client.query(
         `INSERT INTO associated_compiled (
-           associated_record_id, percent_match, lcn, tag, author_name_match, comments, date
+           associated_record_id, associated_number, percent_match, lcn, tag,
+           author_name_match, comments, date
          )
-         SELECT associated_new_entry, percent_match, lcn, tag, author_name, comments, date
+         SELECT associated_new_entry, associated_number, percent_match, lcn, tag,
+                author_name, comments, date
            FROM associated_new_entry WHERE associated_new_entry = $1`,
         [recordIdentifier]
       );
@@ -105,9 +107,11 @@ router.post('/check-all', async (req, res) => {
           );
           await client.query(
             `INSERT INTO associated_compiled (
-               associated_record_id, percent_match, lcn, tag, author_name_match, comments, date
+               associated_record_id, associated_number, percent_match, lcn, tag,
+               author_name_match, comments, date
              )
-             SELECT associated_new_entry, percent_match, lcn, tag, author_name, comments, date
+             SELECT associated_new_entry, associated_number, percent_match, lcn, tag,
+                    author_name, comments, date
                FROM associated_new_entry WHERE associated_new_entry = $1`,
             [entry.record_identifier]
           );
