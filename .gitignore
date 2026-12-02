@@ -24,4 +24,4 @@ newdb.sql
 
 config.jsonc
 
-src/preprocessing/classes/__pycache__/
+src/preprocessing/classes/__pycache__/*

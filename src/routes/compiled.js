@@ -23,7 +23,7 @@ router.get('/compiled', async (req, res) => {
              lower('$a' || trim(regexp_replace($1, '[^a-zA-Z0-9]+', ' ', 'g'))) AS q_pk
          )
          SELECT first_letter, first_word, name_with_valid_delimiters FROM compiled_records, normalized_query
-          WHERE (first_letter, first_word, name_with_valid_delimiters) >= (
+          WHERE (first_letter::text, first_word, name_with_valid_delimiters) >= (
             q_letter,
             q_word,
             q_pk
@@ -39,7 +39,7 @@ router.get('/compiled', async (req, res) => {
         highlightPK = record.name_with_valid_delimiters;
         const before = await pool.query(
           `SELECT COUNT(*)::int AS c FROM compiled_records
-            WHERE (first_letter, first_word, name_with_valid_delimiters) < ($1, $2, $3)`,
+            WHERE (first_letter::text, first_word, name_with_valid_delimiters) < ($1, $2, $3)`,
           [record.first_letter, record.first_word, record.name_with_valid_delimiters]
         );
         page = Math.floor(before.rows[0].c / limit);
