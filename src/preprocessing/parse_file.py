@@ -14,15 +14,18 @@ def parse_file(file_path: Path) -> dict[str, list[dict[str, object]]]:
         parser.read_csv(file_path)
         compiled_records = parser.get_compiled()
         authority_matches = parser.get_matches()
+        parse_errors = parser.get_errors()
     elif extension in {".htm", ".html"}:
         data = file_path.read_text(encoding="utf-8-sig")
         compiled_records, authority_matches = EntryParser(data).parse_html()
+        parse_errors = []
     else:
         raise ValueError("Only .htm, .html, and .csv files are supported")
 
     return {
         "compiled_records": [asdict(record) for record in compiled_records],
         "authority_matches": [asdict(match) for match in authority_matches],
+        "parse_errors": parse_errors,
     }
 
 

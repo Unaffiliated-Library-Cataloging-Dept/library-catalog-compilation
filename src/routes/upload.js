@@ -5,9 +5,11 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 const fs = require('fs/promises');
 const { selectAuthorityMatches } = require('../importHelpers');
-const { runAuditedTransaction } = require('../services/auditService');
+const { recordImportErrors, runAuditedTransaction } = require('../services/auditService');
 const {
+  insertAssociatedCompiledEntries,
   insertAssociatedNewEntries,
+  insertCompiledEntries,
   insertNewEntries,
   preprocessFile,
   validateParsedRecords,
@@ -47,13 +49,42 @@ function receiveUpload(req, res, next) {
   });
 }
 
-router.post('/upload', receiveUpload, async (req, res) => {
+async function handleUpload(req, res, target) {
   if (!req.file) return res.status(400).json({ error: 'A file is required' });
 
   try {
     const parsed = await preprocessFile(req.file.path);
-    const { newEntries, authorityMatches } = validateParsedRecords(parsed);
+    const { newEntries, authorityMatches, parseErrors } = validateParsedRecords(parsed);
+    await recordImportErrors({
+      userId: req.session.userId,
+      filename: req.file.originalname,
+      errors: parseErrors,
+    });
     const result = await runAuditedTransaction(req.session.userId, async (client) => {
+      if (target === 'compiled-entries') {
+        const insertedEntries = await insertCompiledEntries(client, newEntries);
+        const insertedIdentifierSet = new Set(
+          insertedEntries
+            .map((entry) => entry.associated_record_identifier)
+            .filter((identifier) => identifier != null)
+        );
+        const eligibleAuthorityMatches = authorityMatches.filter(
+          ([associatedRecordId]) => insertedIdentifierSet.has(associatedRecordId)
+        );
+        const importedAuthorityMatches = selectAuthorityMatches(
+          eligibleAuthorityMatches,
+          insertedIdentifierSet
+        );
+        await insertAssociatedCompiledEntries(client, importedAuthorityMatches);
+        return {
+          compiledEntries: insertedEntries.length,
+          authorityMatches: importedAuthorityMatches.length,
+          skippedCompiledEntries: newEntries.length - insertedEntries.length,
+          skippedAuthorityMatches: eligibleAuthorityMatches.length - importedAuthorityMatches.length,
+          skippedRows: parseErrors.length,
+        };
+      }
+
       const insertedEntries = await insertNewEntries(client, newEntries);
       const insertedIdentifierSet = new Set(
         insertedEntries
@@ -73,6 +104,7 @@ router.post('/upload', receiveUpload, async (req, res) => {
         authorityMatches: importedAuthorityMatches.length,
         skippedNewEntries: newEntries.length - insertedEntries.length,
         skippedAuthorityMatches: eligibleAuthorityMatches.length - importedAuthorityMatches.length,
+        skippedRows: parseErrors.length,
       };
     });
     res.json(result);
@@ -91,6 +123,12 @@ router.post('/upload', receiveUpload, async (req, res) => {
       }
     }
   }
-});
+}
+
+router.post('/upload', receiveUpload, (req, res) => handleUpload(req, res, 'new-entries'));
+router.post('/upload/new-entries', receiveUpload, (req, res) => handleUpload(req, res, 'new-entries'));
+router.post('/upload/compiled-entries', receiveUpload, (req, res) => (
+  handleUpload(req, res, 'compiled-entries')
+));
 
 module.exports = router;

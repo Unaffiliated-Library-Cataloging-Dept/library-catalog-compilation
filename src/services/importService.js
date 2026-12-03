@@ -90,12 +90,14 @@ function validateParsedRecords(data) {
     !data
     || !Array.isArray(data.compiled_records)
     || !Array.isArray(data.authority_matches)
+    || (data.parse_errors != null && !Array.isArray(data.parse_errors))
   ) {
     const error = new Error('Python preprocessing returned an invalid record set');
     error.statusCode = 422;
     throw error;
   }
-  if (!data.compiled_records.length && !data.authority_matches.length) {
+  const parseErrors = data.parse_errors || [];
+  if (!data.compiled_records.length && !data.authority_matches.length && !parseErrors.length) {
     const error = new Error('No catalog records were found in the uploaded file');
     error.statusCode = 422;
     throw error;
@@ -162,7 +164,7 @@ function validateParsedRecords(data) {
     ];
   });
 
-  return { newEntries, authorityMatches };
+  return { newEntries, authorityMatches, parseErrors };
 }
 
 async function insertNewEntries(client, rows) {
@@ -192,6 +194,36 @@ async function insertNewEntries(client, rows) {
   return insertedEntries;
 }
 
+async function insertCompiledEntries(client, rows) {
+  const columns = 6;
+  const batchSize = 500;
+  const insertedEntries = [];
+  for (let offset = 0; offset < rows.length; offset += batchSize) {
+    const batch = rows.slice(offset, offset + batchSize);
+    const values = [];
+    const tuples = batch.map((row, rowIndex) => {
+      const [reference, tag, comments, date, canonicalName] = row;
+      const compiledRow = [canonicalName, reference, canonicalName, tag, comments, date];
+      const placeholders = compiledRow.map((value, columnIndex) => {
+        values.push(value);
+        return `$${rowIndex * columns + columnIndex + 1}`;
+      });
+      return `(${placeholders.join(', ')})`;
+    });
+    const result = await client.query(
+      `INSERT INTO compiled_records (
+         name_with_valid_delimiters, associated_record_identifier,
+         canonical_name, tag, comments, date
+       ) VALUES ${tuples.join(', ')}
+       ON CONFLICT DO NOTHING
+       RETURNING associated_record_identifier`,
+      values
+    );
+    insertedEntries.push(...result.rows);
+  }
+  return insertedEntries;
+}
+
 async function insertAssociatedNewEntries(client, rows) {
   const associatedNumbers = new Map();
   for (const row of rows) {
@@ -207,8 +239,25 @@ async function insertAssociatedNewEntries(client, rows) {
   }
 }
 
+async function insertAssociatedCompiledEntries(client, rows) {
+  const associatedNumbers = new Map();
+  for (const row of rows) {
+    const [recordIdentifier, confidence, lcn, tag, authorName] = row;
+    const associatedNumber = (associatedNumbers.get(recordIdentifier) || 0) + 1;
+    associatedNumbers.set(recordIdentifier, associatedNumber);
+    await client.query(
+      `INSERT INTO associated_compiled (
+         associated_record_id, associated_number, percent_match, lcn, tag, author_name_match
+       ) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [recordIdentifier, associatedNumber, confidence, lcn, tag, authorName]
+    );
+  }
+}
+
 module.exports = {
+  insertAssociatedCompiledEntries,
   insertAssociatedNewEntries,
+  insertCompiledEntries,
   insertNewEntries,
   normalizeDate,
   preprocessFile,

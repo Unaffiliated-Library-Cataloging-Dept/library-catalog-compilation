@@ -17,8 +17,14 @@
         <option value="authors">Names</option>
       </select>
 
-      <button id="upload-btn">Import HTML or CSV</button>
-      <input type="file" id="upload-file" accept=".htm,.html,.csv" hidden>
+      <button id="upload-new-entries-btn" type="button" aria-controls="upload-new-entries-file">
+        Upload to New Entries
+      </button>
+      <input type="file" id="upload-new-entries-file" accept=".htm,.html,.csv" hidden>
+      <button id="upload-compiled-entries-btn" type="button" aria-controls="upload-compiled-entries-file">
+        Upload to Compiled Entries
+      </button>
+      <input type="file" id="upload-compiled-entries-file" accept=".htm,.html,.csv" hidden>
 
       <button id = "check-all-btn">Check &amp; Convert All</button>
 

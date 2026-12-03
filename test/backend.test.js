@@ -550,7 +550,7 @@ describe('backend API', () => {
       'catalog.csv'
     );
 
-    const { response, body } = await request('/api/upload', { method: 'POST', body: form });
+    const { response, body } = await request('/api/upload/new-entries', { method: 'POST', body: form });
 
     assert.equal(response.status, 200, JSON.stringify(body));
     assert.deepEqual(body, {
@@ -558,10 +558,119 @@ describe('backend API', () => {
       authorityMatches: 1,
       skippedNewEntries: 0,
       skippedAuthorityMatches: 0,
+      skippedRows: 0,
     });
     assert.equal(statements.filter(({ sql }) => sql.startsWith('INSERT INTO new_entries')).length, 1);
     assert.equal(statements.filter(({ sql }) => sql.startsWith('INSERT INTO associated_new_entry')).length, 1);
     assert.ok(statements.some(({ sql }) => sql === 'COMMIT'));
+  });
+
+  it('imports a CSV upload directly into compiled entries', async () => {
+    const statements = [];
+    pool.connect = async () => ({
+      async query(sql, params) {
+        statements.push({ sql, params });
+        if (sql.startsWith('INSERT INTO compiled_records')) {
+          return { rows: [{ associated_record_identifier: 'control-123' }] };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+      release() {},
+    });
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob([
+        'control-123,,,,,,\n'
+        + '100 1,"$aAuthor Name.$eeditor",,,,,2026-03-04,record note\n'
+        + '98.5%,authority-456,100 1,"$aCandidate.$4aut",,match note\n',
+      ], { type: 'text/csv' }),
+      'catalog.csv'
+    );
+
+    const { response, body } = await request('/api/upload/compiled-entries', {
+      method: 'POST',
+      body: form,
+    });
+
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.deepEqual(body, {
+      compiledEntries: 1,
+      authorityMatches: 1,
+      skippedCompiledEntries: 0,
+      skippedAuthorityMatches: 0,
+      skippedRows: 0,
+    });
+    const compiledInsert = statements.find(({ sql }) => sql.startsWith('INSERT INTO compiled_records'));
+    assert.match(compiledInsert.sql, /name_with_valid_delimiters, associated_record_identifier/);
+    assert.deepEqual(compiledInsert.params, [
+      '$aAuthor Name.$eeditor',
+      'control-123',
+      '$aAuthor Name.$eeditor',
+      '100 1',
+      'record note',
+      '2026-03-04',
+    ]);
+    assert.equal(statements.filter(({ sql }) => sql.startsWith('INSERT INTO new_entries')).length, 0);
+    assert.equal(statements.filter(({ sql }) => sql.startsWith('INSERT INTO associated_compiled')).length, 1);
+    assert.ok(statements.some(({ sql }) => sql === 'COMMIT'));
+  });
+
+  it('skips malformed CSV rows and records their details in the audit log', async () => {
+    const statements = [];
+    let auditEvent;
+    pool.connect = async () => ({
+      async query(sql) {
+        statements.push(sql);
+        if (sql.startsWith('INSERT INTO new_entries')) {
+          return { rows: [{ record_identifier: 'control-123' }] };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+      release() {},
+    });
+    pool.query = async (sql, params) => {
+      auditEvent = { sql, params };
+      return { rowCount: 1 };
+    };
+
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob([
+        'control-123,,,,,,\n'
+        + '100 1,"$aAuthor Name",,,,,2026-03-04,record note\n'
+        + '88%,bad-authority\n'
+        + '98.5%,authority-456,100 1,"$aCandidate",,match note\n',
+      ], { type: 'text/csv' }),
+      'catalog.csv'
+    );
+
+    const { response, body } = await request('/api/upload/new-entries', {
+      method: 'POST',
+      body: form,
+    });
+
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.deepEqual(body, {
+      newEntries: 1,
+      authorityMatches: 1,
+      skippedNewEntries: 0,
+      skippedAuthorityMatches: 0,
+      skippedRows: 1,
+    });
+    assert.ok(statements.some((sql) => sql.startsWith('INSERT INTO new_entries')));
+    assert.match(auditEvent.sql, /'ERROR', 'file_import'/);
+    assert.equal(auditEvent.params[0], testUser.id);
+    assert.deepEqual(JSON.parse(auditEvent.params[2]), {
+      source: 'csv-import',
+      filename: 'catalog.csv',
+      skippedRows: [{
+        rowNumber: 3,
+        message: 'Authority row has fewer than four columns',
+        row: ['88%', 'bad-authority'],
+      }],
+    });
   });
 
   it('rejects uploads without a file or with an unsupported extension', async () => {
@@ -697,6 +806,7 @@ describe('backend data validation and inserts', () => {
     assert.deepEqual(result, {
       newEntries: [['control-1', '100 1', null, '2026-03-04', '$aAuthor']],
       authorityMatches: [['control-1', 98.5, 'authority-1', '100 1', '$aCandidate']],
+      parseErrors: [],
     });
   });
 
@@ -704,6 +814,18 @@ describe('backend data validation and inserts', () => {
     assert.throws(
       () => validateParsedRecords({ compiled_records: [], authority_matches: [] }),
       { statusCode: 422, message: 'No catalog records were found in the uploaded file' }
+    );
+    assert.deepEqual(
+      validateParsedRecords({
+        compiled_records: [],
+        authority_matches: [],
+        parse_errors: [{ row_number: 1, message: 'Malformed row', row: ['bad'] }],
+      }),
+      {
+        newEntries: [],
+        authorityMatches: [],
+        parseErrors: [{ row_number: 1, message: 'Malformed row', row: ['bad'] }],
+      }
     );
     assert.throws(
       () => validateParsedRecords({
