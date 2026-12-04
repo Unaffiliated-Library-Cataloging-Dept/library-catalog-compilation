@@ -196,6 +196,21 @@ td.pk {
   border-color: #cc0000;
 }
 
+.today-btn {
+  background: #f0fffc;
+  color: #008bcc;
+  border: 1px solid #ffcccc;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.today-btn:hover {
+  background: #ffe0e0;
+  border-color: #008bcc;
+}
+
 #records {
   table-layout: fixed;
   width: 100%;

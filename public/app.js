@@ -105,6 +105,7 @@ function renderRows(rows) {
 
     const actionsTd = document.createElement('td');
     const todayBtn = document.createElement('button');
+    todayBtn.className = 'today-btn';
     todayBtn.type = 'button';
     todayBtn.textContent = 'Today';
     todayBtn.title = 'Set date to today';
