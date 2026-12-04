@@ -18,7 +18,6 @@ const els = {
   uploadNewEntriesFile: document.querySelector('#upload-new-entries-file'),
   uploadCompiledEntriesBtn: document.querySelector('#upload-compiled-entries-btn'),
   uploadCompiledEntriesFile: document.querySelector('#upload-compiled-entries-file'),
-  logoutBtn: document.querySelector('#logout-btn'),
   checkBtn:  document.querySelector('#check-btn'),
   newEntrySelect: document.querySelector('#new-entry-select'),
   searchForm: document.querySelector('#search-form'),
@@ -342,16 +341,6 @@ els.uploadCompiledEntriesBtn.addEventListener('click', () => els.uploadCompiledE
 els.uploadCompiledEntriesFile.addEventListener('change', () => (
   uploadFile(els.uploadCompiledEntriesBtn, els.uploadCompiledEntriesFile, 'compiled-entries')
 ));
-
-els.logoutBtn.addEventListener('click', async () => {
-  try {
-    const res = await fetch('/api/auth/logout', { method: 'POST' });
-    if (!res.ok) throw new Error(await res.text());
-    window.location.assign('/login.html');
-  } catch (err) {
-    setStatus(`Log out failed: ${err.message}`, 'error');
-  }
-});
 
 
 //This event listener calls the match and convert logic, which is done by the database server. It also reloads the tables so changes made to current page are visible. 
