@@ -48,7 +48,7 @@ Install the Python dependencies from `requirements.txt` in the project virtual e
 npm test
 ```
 
-`npm run test:backend` exercises the HTTP API through Express with mocked PostgreSQL calls. It covers signup, login, current-user lookup, logout, catalog listing/search/edit/delete, associated-record edits, pending-entry listing and conversion (single and bulk), upload, error reporting, audit-report delivery, and authentication/validation failures. Upload tests invoke the real Python CSV preprocessor; install the packages in `requirements.txt` in the project virtual environment first. Database persistence, PostgreSQL constraints/triggers, and production session-store behavior are not covered by this mocked suite.
+`npm run test:backend` exercises the HTTP API through Express with mocked PostgreSQL calls. It covers signup, login, current-user lookup, logout, catalog listing/search/edit/delete, associated-record edits, pending-entry listing and conversion (single and bulk), uploads to the new-entry queue and compiled catalog, malformed CSV row skipping and audit logging, error reporting, audit-report delivery, and authentication/validation failures. Upload tests invoke the real Python CSV preprocessor; install the packages in `requirements.txt` in the project virtual environment first. The Node test suite also checks the upload button labels, file-input associations, and endpoint wiring. Database persistence, PostgreSQL constraints/triggers, and production session-store behavior are not covered by this mocked suite.
 
 `npm run test:preprocessing` runs the Python `unittest` suite. Neither suite requires a running PostgreSQL server.
 

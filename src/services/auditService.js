@@ -133,10 +133,42 @@ async function recordApplicationError({ userId, source, message, stack, url }) {
   }
 }
 
+async function recordImportErrors({ userId, filename, errors }) {
+  if (!errors.length) return;
+
+  const fileName = String(filename || 'uploaded.csv').slice(0, 1000);
+  const details = {
+    source: 'csv-import',
+    filename: fileName,
+    skippedRows: errors.map((error) => ({
+      rowNumber: Number.isInteger(error.row_number) ? error.row_number : null,
+      message: String(error.message || 'Invalid CSV row').slice(0, 2000),
+      row: Array.isArray(error.row)
+        ? error.row.map((cell) => String(cell).slice(0, 2000))
+        : null,
+    })),
+  };
+  await pool.query(
+    `INSERT INTO audit_events (
+       actor_id, action, table_name, record_key, new_data
+     ) VALUES ($1, 'ERROR', 'file_import', $2, $3::jsonb)`,
+    [userId == null ? null : userId, fileName, JSON.stringify(details)]
+  );
+
+  if (process.env.NODE_ENV !== 'test') {
+    try {
+      await refreshAuditReport();
+    } catch (error) {
+      console.error('Failed to refresh report.txt after recording CSV import errors:', error);
+    }
+  }
+}
+
 module.exports = {
   crashLogPath,
   formatAuditReport,
   recordApplicationError,
+  recordImportErrors,
   refreshAuditReport,
   reportPath,
   runAuditedTransaction,

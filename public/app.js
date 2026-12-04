@@ -14,8 +14,10 @@ const els = {
   prevBtn:   document.querySelector('#prev-btn'),
   nextBtn:   document.querySelector('#next-btn'),
   status:    document.querySelector('#status'),
-  uploadBtn: document.querySelector('#upload-btn'),
-  uploadFile:document.querySelector('#upload-file'),
+  uploadNewEntriesBtn: document.querySelector('#upload-new-entries-btn'),
+  uploadNewEntriesFile: document.querySelector('#upload-new-entries-file'),
+  uploadCompiledEntriesBtn: document.querySelector('#upload-compiled-entries-btn'),
+  uploadCompiledEntriesFile: document.querySelector('#upload-compiled-entries-file'),
   checkBtn:  document.querySelector('#check-btn'),
   newEntrySelect: document.querySelector('#new-entry-select'),
   searchForm: document.querySelector('#search-form'),
@@ -281,38 +283,64 @@ async function loadNewEntries() {
 els.prevBtn.addEventListener('click', () => loadPage(state.page - 1));
 els.nextBtn.addEventListener('click', () => loadPage(state.page + 1));
 
-//Ethan is doing this part. 
-els.uploadBtn.addEventListener('click', () => els.uploadFile.click());
-els.uploadFile.addEventListener('change', async () => {
-  const file = els.uploadFile.files[0];
+async function uploadFile(button, fileInput, target) {
+  const file = fileInput.files[0];
   if (!file) return;
   const form = new FormData();
   form.append('file', file);
-  els.uploadBtn.disabled = true;
+  button.disabled = true;
   setStatus('Importing…');
   try {
-    const res = await fetch('/api/upload', { method: 'POST', body: form });
+    const res = await fetch(`/api/upload/${target}`, { method: 'POST', body: form });
     if (!res.ok) throw new Error(await res.text());
     const result = await res.json();
-    const loaded = await loadPage(0);
-    setStatus(
-      `Added ${result.newEntries} new entries and ${result.authorityMatches} authority matches for review`
-        + (result.skippedNewEntries
-          ? `; skipped ${result.skippedNewEntries} existing entries`
-          : '')
-        + (result.skippedAuthorityMatches
-          ? `; skipped ${result.skippedAuthorityMatches} matches beyond the 4-per-record limit`
-          : ''),
-      'success'
-    );
-    await loadNewEntries();
+    if (target === 'new-entries') {
+      setStatus(
+        `Added ${result.newEntries} new entries and ${result.authorityMatches} authority matches for review`
+          + (result.skippedNewEntries
+            ? `; skipped ${result.skippedNewEntries} existing entries`
+            : '')
+          + (result.skippedAuthorityMatches
+            ? `; skipped ${result.skippedAuthorityMatches} matches beyond the 4-per-record limit`
+            : '')
+          + (result.skippedRows
+            ? `; skipped ${result.skippedRows} invalid CSV rows; details added to the audit report`
+            : ''),
+        'success'
+      );
+      await loadNewEntries();
+    } else {
+      setStatus(
+        `Added ${result.compiledEntries} compiled entries and ${result.authorityMatches} authority matches`
+          + (result.skippedCompiledEntries
+            ? `; skipped ${result.skippedCompiledEntries} existing entries`
+            : '')
+          + (result.skippedAuthorityMatches
+            ? `; skipped ${result.skippedAuthorityMatches} matches beyond the 4-per-record limit`
+            : '')
+          + (result.skippedRows
+            ? `; skipped ${result.skippedRows} invalid CSV rows; details added to the audit report`
+            : ''),
+        'success'
+      );
+      await loadPage(0);
+    }
   } catch (err) {
     setStatus(`Import failed: ${err.message}`, 'error');
   } finally {
-    els.uploadFile.value = '';
-    els.uploadBtn.disabled = false;
+    fileInput.value = '';
+    button.disabled = false;
   }
-});
+}
+
+els.uploadNewEntriesBtn.addEventListener('click', () => els.uploadNewEntriesFile.click());
+els.uploadNewEntriesFile.addEventListener('change', () => (
+  uploadFile(els.uploadNewEntriesBtn, els.uploadNewEntriesFile, 'new-entries')
+));
+els.uploadCompiledEntriesBtn.addEventListener('click', () => els.uploadCompiledEntriesFile.click());
+els.uploadCompiledEntriesFile.addEventListener('change', () => (
+  uploadFile(els.uploadCompiledEntriesBtn, els.uploadCompiledEntriesFile, 'compiled-entries')
+));
 
 
 //This event listener calls the match and convert logic, which is done by the database server. It also reloads the tables so changes made to current page are visible. 

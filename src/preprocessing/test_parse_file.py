@@ -20,6 +20,7 @@ class ParseFileTests(unittest.TestCase):
             result = parse_file(csv_path)
 
         self.assertEqual(len(result["compiled_records"]), 1)
+        self.assertEqual(result["parse_errors"], [])
         self.assertEqual(
             result["compiled_records"][0],
             {

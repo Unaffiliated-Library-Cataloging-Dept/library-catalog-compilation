@@ -39,38 +39,61 @@ class CSVParserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             csv_path = Path(directory) / "compiled.csv"
             csv_path.write_text(
-                '\n,,\n100 1,"$aFirst",,\n',
+                '\n,,\ncontrol-first,,,\n100 1,"$aFirst",,\n',
                 encoding="utf-8",
             )
             parser = CSVParser()
             parser.read_csv(csv_path)
             self.assertEqual(len(parser.get_compiled()), 1)
 
-            csv_path.write_text('245 10,"$aSecond",,\n', encoding="utf-8")
+            csv_path.write_text(
+                'control-second,,,\n245 10,"$aSecond",,\n',
+                encoding="utf-8",
+            )
             parser.read_csv(csv_path)
 
         self.assertEqual(len(parser.get_compiled()), 1)
         self.assertEqual(parser.get_compiled()[0].canonical_field, "$aSecond")
         self.assertEqual(parser.get_matches(), [])
+        self.assertEqual(parser.get_errors(), [])
 
-    def test_rejects_malformed_authority_and_compiled_rows(self):
+    def test_skips_malformed_authority_and_compiled_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             csv_path = Path(directory) / "compiled.csv"
             cases = [
-                ('control-123\n98%,authority-1\n', "Authority row 2 has fewer than four columns"),
-                ('100 1\n', "Compiled record row 1 has fewer than two columns"),
+                (
+                    'control-123\n'
+                    '98%,authority-1\n'
+                    '98.5%,authority-2,100 1,"$aCandidate",,\n',
+                    "Authority row has fewer than four columns",
+                ),
+                (
+                    '100 1\n'
+                    'control-123\n'
+                    '100 1,"$aAuthor",,,,\n',
+                    "Compiled record row has fewer than two columns",
+                ),
             ]
             for content, message in cases:
                 with self.subTest(message=message):
                     csv_path.write_text(content, encoding="utf-8")
-                    with self.assertRaisesRegex(ValueError, message):
-                        CSVParser().read_csv(csv_path)
+                    parser = CSVParser()
+                    parser.read_csv(csv_path)
 
-    def test_parses_compiled_rows_without_control_numbers(self):
+                    self.assertEqual(len(parser.errors), 1)
+                    self.assertIn(message, parser.errors[0]["message"])
+                    if "Authority" in message:
+                        self.assertEqual(len(parser.get_matches()), 1)
+                    else:
+                        self.assertEqual(len(parser.get_compiled()), 1)
+
+    def test_skips_compiled_rows_without_control_numbers(self):
         with tempfile.TemporaryDirectory() as directory:
             csv_path = Path(directory) / "compiled.csv"
             csv_path.write_text(
-                '100 1,"$aAuthor Name.",,,,\n',
+                '100 1,"$aAuthor Name.",,,,\n'
+                'control-123,,,,\n'
+                '100 1,"$aValid Author",,,,\n',
                 encoding="utf-8",
             )
 
@@ -78,9 +101,46 @@ class CSVParserTests(unittest.TestCase):
             parser.read_csv(csv_path)
 
         self.assertEqual(len(parser.get_compiled()), 1)
-        self.assertIsNone(parser.get_compiled()[0].reference)
-        self.assertEqual(parser.get_compiled()[0].tag, "100 1")
-        self.assertEqual(parser.get_compiled()[0].canonical_field, "$aAuthor Name.")
+        self.assertEqual(parser.get_compiled()[0].reference, "control-123")
+        self.assertEqual(parser.get_compiled()[0].canonical_field, "$aValid Author")
+        self.assertEqual(parser.errors[0]["row_number"], 1)
+        self.assertIn("no control number", parser.errors[0]["message"])
+
+    def test_skips_malformed_csv_syntax_and_continues_parsing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "compiled.csv"
+            csv_path.write_text(
+                'control-123,,,,\n'
+                '"malformed"tail,field\n'
+                '100 1,"$aValid Author",,,,\n',
+                encoding="utf-8",
+            )
+
+            parser = CSVParser()
+            parser.read_csv(csv_path)
+
+        self.assertEqual(len(parser.get_compiled()), 1)
+        self.assertEqual(parser.get_compiled()[0].canonical_field, "$aValid Author")
+        self.assertEqual(parser.errors[0]["row_number"], 2)
+        self.assertIn("expected after", parser.errors[0]["message"])
+
+    def test_skips_invalid_csv_dates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "compiled.csv"
+            csv_path.write_text(
+                'control-123,,,,,,\n'
+                '100 1,"$aBad Date",,,,,2025-02-29\n'
+                '100 1,"$aValid Date",,,,,2024-02-29\n',
+                encoding="utf-8",
+            )
+
+            parser = CSVParser()
+            parser.read_csv(csv_path)
+
+        self.assertEqual(len(parser.get_compiled()), 1)
+        self.assertEqual(parser.get_compiled()[0].canonical_field, "$aValid Date")
+        self.assertEqual(parser.errors[0]["row_number"], 2)
+        self.assertRegex(parser.errors[0]["message"], r"day.*range")
 
     def test_preserves_control_number_when_csv_has_parent_row(self):
         with tempfile.TemporaryDirectory() as directory:
