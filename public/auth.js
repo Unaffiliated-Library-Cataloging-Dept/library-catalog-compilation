@@ -43,16 +43,20 @@ async function submitForm(form, endpoint) {
   }
 }
 
-loginMode.addEventListener('click', () => setMode('login'));
-signupMode.addEventListener('click', () => setMode('signup'));
+if (loginMode && signupMode) {
+  loginMode.addEventListener('click', () => setMode('login'));
+  signupMode.addEventListener('click', () => setMode('signup'));
+}
 loginForm.addEventListener('submit', (event) => {
   event.preventDefault();
   submitForm(loginForm, 'login');
 });
-signupForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  submitForm(signupForm, 'signup');
-});
+if (signupForm) {
+  signupForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitForm(signupForm, 'signup');
+  });
+}
 
 fetch('/api/auth/me')
   .then((response) => {
