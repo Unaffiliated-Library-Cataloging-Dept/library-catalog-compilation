@@ -24,6 +24,7 @@
   async function openReport() {
     const reportWindow = window.open('about:blank', '_blank');
     if (!reportWindow) {
+      clearPending();
       window.location.assign('/api/report.txt');
       return;
     }
@@ -43,8 +44,12 @@
     }
   }
 
-  function promptForReport(details) {
-    setPending();
+  function promptForReport(details, isRecovery = false) {
+    if (isRecovery) {
+      clearPending();
+    } else {
+      setPending();
+    }
     if (promptOpen || promptedThisPage) return;
     promptOpen = true;
     promptedThisPage = true;
@@ -61,7 +66,11 @@
 
     reportRequest.finally(() => {
       promptOpen = false;
-      if (window.confirm(message)) openReport();
+      if (window.confirm(message)) {
+        openReport();
+      } else {
+        clearPending();
+      }
     });
   }
 
@@ -117,7 +126,8 @@
         source: 'recovery',
         message: 'The application previously encountered an error',
         url: window.location.pathname,
-      });
+      }, true)
+      clearPending();
     }
   } catch (error) {
     console.error('Unable to check the report recovery state:', error);
