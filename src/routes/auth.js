@@ -7,6 +7,10 @@ const router = express.Router(); //Declare that this file is a router.
 const OIDC_ISSUER = process.env.OIDC_ISSUER ? process.env.OIDC_ISSUER.trim() : null;const OIDC_CLIENT_ID = process.env.OIDC_CLIENT_ID;
 const OIDC_CLIENT_SECRET = process.env.OIDC_CLIENT_SECRET;
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
+const allowedEmailsString = process.env.ALLOWED_EMAILS || '';
+const allowedEmails = allowedEmailsString.split(';')
+                      .map(email => email.trim().toLowerCase())
+                      .filter(email => email.length > 0);
 
 
 //Store oidc client; we fetch discovery document only one time. 
@@ -68,10 +72,10 @@ router.get('/callback', async(req, res) => {
         const userinfo = await client.userinfo(tokenSet);
 
         //Check if domain is valid. Throw error if not. 
-        if (!userinfo.email || !userinfo.email.toLowerCase().endsWith('@murraystate.edu')) {
+        if (!userinfo.email || !allowedEmails.includes(userinfo.email.toLowerCase())) {
             return res.status(403).send(`
                 <h1>Access Denied</h1>
-                <p>You must use a valid @murraystate.edu email address to access this application.</p>
+                <p>You must use a valid @murraystate.edu email address to access this application. (Not on whitelist).</p>
                 <a href="/login.html">Return to Login</a>
             `);
         }

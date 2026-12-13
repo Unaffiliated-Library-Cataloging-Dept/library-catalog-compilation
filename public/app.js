@@ -130,7 +130,7 @@ function renderRows(rows) {
 
     els.tbody.appendChild(tr);
 
-    // Associated Records
+    // Associated Records (really, this should be a function)
     if (row.associated_records && row.associated_records.length > 0) {
       for (const child of row.associated_records) {
         const childTr = document.createElement('tr');
