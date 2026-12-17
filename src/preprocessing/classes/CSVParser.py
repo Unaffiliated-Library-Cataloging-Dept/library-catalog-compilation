@@ -115,13 +115,13 @@ class CSVParser():
 
     @staticmethod
     def classify_row(heading):
-        ''' Creates an EntryParser object based on the provided path then calls the EntryParser's "parse_html" function.
+        ''' Determines the type of the row based on the first cell
 
         Parameters:
-        html_path (path): The file path for the HTML file to be parsed
+        headings (str): A string of the first column in a row
 
         Returns:
-        str: A string 
+        str: The row's type
         '''
         #Determines the type of row based on the first cell
         if heading.endswith('%'):

@@ -109,8 +109,12 @@ function validateParsedRecords(data) {
       error.statusCode = 422;
       throw error;
     }
-    if (typeof record.reference !== 'string' || !record.reference.trim()) {
-      const error = new Error('A compiled record is missing its reference/control number');
+    if (
+      !Object.prototype.hasOwnProperty.call(record, 'reference')
+      || (record.reference !== null
+        && (typeof record.reference !== 'string'))
+    ) {
+      const error = new Error('Python preprocessing returned an incomplete compiled record');
       error.statusCode = 422;
       throw error;
     }
@@ -124,8 +128,11 @@ function validateParsedRecords(data) {
       error.statusCode = 422;
       throw error;
     }
+    const reference = record.reference === null
+      ? null
+      : record.reference.trim() || null;
     return [
-      record.reference.trim(),
+      reference,
       record.tag.trim(),
       record.notes || null,
       normalizeDate(record.date),

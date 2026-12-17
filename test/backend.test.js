@@ -755,6 +755,26 @@ describe('backend data validation and inserts', () => {
     });
   });
 
+  it('allows compiled records with null references', () => {
+    const result = validateParsedRecords({
+      compiled_records: [{
+        canonical_field: '$aOrphan Author',
+        reference: null,
+        relevant_field: '$aOrphan Author',
+        tag: '100 1',
+        notes: '',
+        date: '',
+      }],
+      authority_matches: [],
+    });
+
+    assert.deepEqual(result, {
+      newEntries: [[null, '100 1', null, null, '$aOrphan Author']],
+      authorityMatches: [],
+      parseErrors: [],
+    });
+  });
+
   it('rejects malformed or empty parser results', () => {
     assert.throws(
       () => validateParsedRecords({ compiled_records: [], authority_matches: [] }),
@@ -781,7 +801,7 @@ describe('backend data validation and inserts', () => {
         }],
         authority_matches: [],
       }),
-      { statusCode: 422, message: 'A compiled record is missing its reference/control number' }
+      { statusCode: 422, message: 'Python preprocessing returned an incomplete compiled record' }
     );
     assert.throws(
       () => validateParsedRecords({
