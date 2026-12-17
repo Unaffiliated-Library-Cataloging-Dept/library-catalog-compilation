@@ -87,7 +87,7 @@ class CSVParserTests(unittest.TestCase):
                     else:
                         self.assertEqual(len(parser.get_compiled()), 1)
 
-    def test_skips_compiled_rows_without_control_numbers(self):
+    def test_parses_compiled_rows_without_control_numbers(self):
         with tempfile.TemporaryDirectory() as directory:
             csv_path = Path(directory) / "compiled.csv"
             csv_path.write_text(
@@ -100,11 +100,34 @@ class CSVParserTests(unittest.TestCase):
             parser = CSVParser()
             parser.read_csv(csv_path)
 
-        self.assertEqual(len(parser.get_compiled()), 1)
-        self.assertEqual(parser.get_compiled()[0].reference, "control-123")
-        self.assertEqual(parser.get_compiled()[0].canonical_field, "$aValid Author")
-        self.assertEqual(parser.errors[0]["row_number"], 1)
-        self.assertIn("no control number", parser.errors[0]["message"])
+        self.assertEqual(len(parser.get_compiled()), 2)
+        self.assertIsNone(parser.get_compiled()[0].reference)
+        self.assertEqual(
+            parser.get_compiled()[0].canonical_field,
+            "$aAuthor Name.",
+        )
+        self.assertEqual(parser.get_compiled()[1].reference, "control-123")
+        self.assertEqual(
+            parser.get_compiled()[1].canonical_field,
+            "$aValid Author",
+        )
+        self.assertEqual(parser.get_errors(), [])
+
+    def test_parses_authority_match_without_control_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "compiled.csv"
+            csv_path.write_text(
+                '98.5%,authority-456,100 1,"$aCandidate",,match note\n',
+                encoding="utf-8",
+            )
+
+            parser = CSVParser()
+            parser.read_csv(csv_path)
+
+        self.assertEqual(len(parser.get_matches()), 1)
+        self.assertEqual(parser.get_matches()[0].reference, "authority-456")
+        self.assertIsNone(parser.get_matches()[0].associated_record_id)
+        self.assertEqual(parser.get_errors(), [])
 
     def test_skips_malformed_csv_syntax_and_continues_parsing(self):
         with tempfile.TemporaryDirectory() as directory:
