@@ -70,9 +70,7 @@ class CSVParser():
                     elif row_class == "compiled_record":
                         if len(row) < 2:
                             raise ValueError("Compiled record row has fewer than two columns")
-                        reference = current_reference.strip()
-                        if not reference:
-                            raise ValueError("Compiled record row has no control number")
+                        reference = current_reference.strip() or None
                         record_date = row[6] if len(row) > 6 else ""
                         self._validate_date(record_date)
                         self.compilation.append(

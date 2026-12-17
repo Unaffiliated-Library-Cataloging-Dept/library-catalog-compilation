@@ -5,7 +5,37 @@ process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = 'postgresql://unit-test:unit-test@127.0.0.1:1/unit-test';
 process.env.SESSION_SECRET = 'unit-test-session-secret';
 
-const bcrypt = require('bcrypt');
+const { Issuer } = require('openid-client');
+const originalIssuerDiscover = Issuer.discover;
+let mockOidcEmail = 'unit_tester@murraystate.edu';
+
+class MockOidcClient {
+  authorizationUrl(params) {
+    const url = new URL('https://identity.example.test/authorize');
+    for (const [key, value] of Object.entries(params)) {
+      url.searchParams.set(key, value);
+    }
+    return url.toString();
+  }
+
+  callbackParams(req) {
+    return { state: req.query.state, code: req.query.code };
+  }
+
+  async callback(_redirectUri, params, checks) {
+    assert.equal(params.code, 'mock-code');
+    assert.equal(params.state, checks.state);
+    assert.ok(checks.code_verifier);
+    return {};
+  }
+
+  async userinfo() {
+    return { email: mockOidcEmail };
+  }
+}
+
+Issuer.discover = async () => ({ Client: MockOidcClient });
+
 const pool = require('../src/db');
 const { app } = require('../src/server');
 const {
@@ -22,16 +52,12 @@ const { createServer } = require('node:http');
 
 const originalQuery = pool.query;
 const originalConnect = pool.connect;
-const testPassword = 'unit-test-password';
 const testUser = {
-  id: 42,
-  username: 'unit_tester',
-  email: 'unit@example.test',
+  email: 'unit_tester@murraystate.edu',
 };
 
 let server;
 let baseUrl;
-let passwordHash;
 let authCookie;
 
 async function request(path, options = {}, cookie = authCookie) {
@@ -41,13 +67,36 @@ async function request(path, options = {}, cookie = authCookie) {
   const text = await response.text();
   return {
     response,
-    body: text ? JSON.parse(text) : null,
+    body: text
+      ? response.headers.get('content-type')?.includes('application/json')
+        ? JSON.parse(text)
+        : text
+      : null,
   };
+}
+
+function getSessionCookie(response) {
+  const cookie = response.headers.get('set-cookie');
+  assert.ok(cookie, 'expected a session cookie');
+  return cookie.split(';', 1)[0];
+}
+
+async function authenticateWithOAuth() {
+  const login = await request('/api/auth/login', { redirect: 'manual' }, null);
+  assert.equal(login.response.status, 302);
+  const loginCookie = getSessionCookie(login.response);
+  const authorizationUrl = new URL(login.response.headers.get('location'));
+  const callback = await request(
+    `/api/auth/callback?state=${encodeURIComponent(authorizationUrl.searchParams.get('state'))}&code=mock-code`,
+    { redirect: 'manual' },
+    loginCookie
+  );
+  assert.equal(callback.response.status, 302, JSON.stringify(callback.body));
+  return getSessionCookie(callback.response);
 }
 
 describe('backend API', () => {
   before(async () => {
-    passwordHash = await bcrypt.hash(testPassword, 4);
     server = createServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -56,6 +105,7 @@ describe('backend API', () => {
   after(async () => {
     pool.query = originalQuery;
     pool.connect = originalConnect;
+    Issuer.discover = originalIssuerDiscover;
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
@@ -63,25 +113,9 @@ describe('backend API', () => {
 
   beforeEach(async () => {
     pool.connect = originalConnect;
-    pool.query = async (sql) => {
-      if (sql.includes('FROM users')) {
-        return { rows: [{ ...testUser, password_hash: passwordHash }] };
-      }
-      throw new Error(`Unexpected query during authentication: ${sql}`);
-    };
-
-    const { response, body } = await request(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: testUser.username, password: testPassword }),
-      },
-      null
-    );
-    assert.equal(response.status, 200, JSON.stringify(body));
-    authCookie = response.headers.get('set-cookie').split(';', 1)[0];
     pool.query = originalQuery;
+    mockOidcEmail = testUser.email;
+    authCookie = await authenticateWithOAuth();
   });
 
   it('rejects unauthenticated API requests', async () => {
@@ -91,24 +125,16 @@ describe('backend API', () => {
     assert.deepEqual(body, { error: 'Authentication required' });
   });
 
-  it('rejects invalid login credentials', async () => {
-    pool.query = async () => ({
-      rows: [{ ...testUser, password_hash: passwordHash }],
-    });
+  it('starts OAuth sign-in with state and PKCE parameters', async () => {
+    const { response } = await request('/api/auth/login', { redirect: 'manual' }, null);
+    const authorizationUrl = new URL(response.headers.get('location'));
 
-    const { response, body } = await request(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: testUser.username, password: 'wrong-password' }),
-      },
-      null
-    );
-
-    assert.equal(response.status, 401);
-    assert.deepEqual(body, { error: 'Invalid username/email or password' });
-    assert.equal(response.headers.get('set-cookie'), null);
+    assert.equal(response.status, 302);
+    assert.equal(authorizationUrl.origin, 'https://identity.example.test');
+    assert.equal(authorizationUrl.searchParams.get('scope'), 'openid email profile');
+    assert.ok(authorizationUrl.searchParams.get('state'));
+    assert.ok(authorizationUrl.searchParams.get('code_challenge'));
+    assert.equal(authorizationUrl.searchParams.get('code_challenge_method'), 'S256');
   });
 
   it('lists catalog records and their total count', async () => {
@@ -246,88 +272,25 @@ describe('backend API', () => {
     assert.equal(statements.at(-1), 'RELEASE');
   });
 
-  it('creates an account with normalized credentials and a protected session', async () => {
-    let insert;
-    pool.query = async (sql, params) => {
-      insert = { sql, params };
-      return { rows: [{ id: 43, username: 'new_reader', email: 'reader@example.test' }] };
-    };
-
-    const { response, body } = await request(
-      '/api/auth/signup',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: ' New_Reader ',
-          email: ' Reader@Example.Test ',
-          password: 'a sufficiently long password',
-        }),
-      },
-      null
+  it('rejects OAuth identities outside the allowed domain', async () => {
+    mockOidcEmail = 'visitor@example.test';
+    const login = await request('/api/auth/login', { redirect: 'manual' }, null);
+    const loginCookie = getSessionCookie(login.response);
+    const state = new URL(login.response.headers.get('location')).searchParams.get('state');
+    const callback = await request(
+      `/api/auth/callback?state=${encodeURIComponent(state)}&code=mock-code`,
+      { redirect: 'manual' },
+      loginCookie
     );
 
-    assert.equal(response.status, 201);
-    assert.deepEqual(body, {
-      user: { id: 43, username: 'new_reader', email: 'reader@example.test' },
-    });
-    assert.match(insert.sql, /INSERT INTO users/);
-    assert.deepEqual(insert.params.slice(0, 2), ['new_reader', 'reader@example.test']);
-    assert.notEqual(insert.params[2], 'a sufficiently long password');
-    assert.equal(await bcrypt.compare('a sufficiently long password', insert.params[2]), true);
-    assert.ok(response.headers.get('set-cookie'));
-  });
-
-  it('validates sign-up input and reports duplicate accounts', async () => {
-    pool.query = async () => {
-      const error = new Error('duplicate user');
-      error.code = '23505';
-      throw error;
-    };
-
-    const invalid = await request(
-      '/api/auth/signup',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'x', email: 'invalid', password: 'short' }),
-      },
-      null
-    );
-    assert.equal(invalid.response.status, 400);
-    assert.deepEqual(invalid.body, {
-      error: 'Username must be 3-30 letters, numbers, or underscores',
-    });
-
-    const duplicate = await request(
-      '/api/auth/signup',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: 'another_reader',
-          email: 'another@example.test',
-          password: 'a sufficiently long password',
-        }),
-      },
-      null
-    );
-    assert.equal(duplicate.response.status, 409);
-    assert.deepEqual(duplicate.body, {
-      error: 'That username or email is already registered',
-    });
+    assert.equal(callback.response.status, 403);
+    assert.match(callback.body, /Access Denied/);
   });
 
   it('loads the signed-in user and rejects a missing session', async () => {
-    pool.query = async (sql, params) => {
-      assert.match(sql, /SELECT id, username, email FROM users WHERE id = \$1/);
-      assert.deepEqual(params, [testUser.id]);
-      return { rows: [testUser] };
-    };
-
     const signedIn = await request('/api/auth/me');
     assert.equal(signedIn.response.status, 200);
-    assert.deepEqual(signedIn.body, { user: testUser });
+    assert.deepEqual(signedIn.body, { user: { email: testUser.email } });
 
     const signedOut = await request('/api/auth/me', {}, null);
     assert.equal(signedOut.response.status, 401);
@@ -335,35 +298,17 @@ describe('backend API', () => {
   });
 
   it('logs out and invalidates the session cookie', async () => {
-    const { response, body } = await request('/api/auth/logout', { method: 'POST' });
-    assert.equal(response.status, 200);
-    assert.deepEqual(body, { ok: true });
+    const response = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { Cookie: authCookie },
+    });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), '/login.html');
 
     const afterLogout = await request('/api/auth/me', {}, authCookie);
     assert.equal(afterLogout.response.status, 401);
     assert.deepEqual(afterLogout.body, { error: 'Authentication required' });
-  });
-
-  it('logs in with an email identifier', async () => {
-    pool.query = async (sql, params) => {
-      assert.match(sql, /WHERE email = \$1/);
-      assert.deepEqual(params, [testUser.email]);
-      return { rows: [{ ...testUser, password_hash: passwordHash }] };
-    };
-
-    const { response, body } = await request(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: ' UNIT@EXAMPLE.TEST ', password: testPassword }),
-      },
-      null
-    );
-
-    assert.equal(response.status, 200);
-    assert.deepEqual(body, { user: testUser });
-    assert.ok(response.headers.get('set-cookie'));
   });
 
   it('finds and highlights the first matching catalog record', async () => {
@@ -661,7 +606,7 @@ describe('backend API', () => {
     });
     assert.ok(statements.some((sql) => sql.startsWith('INSERT INTO new_entries')));
     assert.match(auditEvent.sql, /'ERROR', 'file_import'/);
-    assert.equal(auditEvent.params[0], testUser.id);
+    assert.equal(auditEvent.params[0], testUser.email);
     assert.deepEqual(JSON.parse(auditEvent.params[2]), {
       source: 'csv-import',
       filename: 'catalog.csv',
